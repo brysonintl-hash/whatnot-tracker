@@ -801,7 +801,6 @@ function TierHistorySection({ allOrders, myName }: { allOrders: Order[]; myName:
 
 // â"€â"€â"€ Margin Analyzer â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€â"€
 
-const MARGIN_LOW    = 20;
 const MARGIN_TARGET = 30;
 
 function MarginAnalyzer({ orders, date, brand = 'Stack Bargains' }: { orders: Order[]; date?: string; brand?: string }) {
@@ -822,8 +821,6 @@ function MarginAnalyzer({ orders, date, brand = 'Stack Bargains' }: { orders: Or
   const totalProfit    = enriched.reduce((s, o) => s + o.profit, 0);
   const overallMargin  = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
   const belowTarget    = enriched.filter(o => o.margin < MARGIN_TARGET).sort((a, b) => a.margin - b.margin);
-  const totalProfitGap = belowTarget.reduce((s, o) => s + Math.max(0, o.profitGap), 0);
-  const losingMoney    = belowTarget.filter(o => o.profit < 0);
 
   // Group by product for top drags
   const productGroups: Record<string, typeof enriched> = {};
@@ -932,56 +929,42 @@ td{padding:8px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;vertical-alig
     </div>
   );
 
-  const statusEmoji = losingMoney.length > 10 ? '🚨' : losingMoney.length > 0 ? '⚠️' : '📊';
-  const statusColor = losingMoney.length > 10 ? 'red' : losingMoney.length > 0 ? 'amber' : 'amber';
+  const onGoal = overallMargin >= MARGIN_TARGET;
 
   return (
     <div className="mt-6 space-y-4">
 
-      {/* â"€â"€ Plain-English Summary â"€â"€ */}
-      <div className={`rounded-2xl border-2 p-6 ${
-        statusColor === 'red'
-          ? 'bg-red-50 dark:bg-red-900/10 border-red-200 dark:border-red-800'
-          : 'bg-amber-50 dark:bg-amber-900/10 border-amber-200 dark:border-amber-800'
-      }`}>
+      {/* ── Profit goal ── */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-6">
         <div className="flex items-start gap-4">
-          <span className="text-4xl flex-shrink-0">{statusEmoji}</span>
+          <span className="text-3xl flex-shrink-0">🎯</span>
           <div className="flex-1">
-            <p className={`text-lg font-black leading-snug mb-1 ${statusColor === 'red' ? 'text-red-700 dark:text-red-400' : 'text-amber-700 dark:text-amber-400'}`}>
-              {losingMoney.length > 0
-                ? `You lost money on ${losingMoney.length} sale${losingMoney.length > 1 ? 's' : ''} today`
-                : `${belowTarget.length} sales were below your profit goal`}
-            </p>
-            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Out of <strong>{orders.length} total sales</strong>, {belowTarget.length} were priced too low to hit the 30% profit goal.
-              {totalProfitGap > 0 && (
-                <> You could have earned an extra <strong className="text-emerald-600">${fmtMoney(totalProfitGap)}</strong> today if those items were priced higher.</>
-              )}
-            </p>
-            <p className="text-sm text-slate-600 dark:text-slate-400 mt-1.5">
-              <strong>What to do:</strong> See the items below — next time those items come up in a show, start the bidding at the &ldquo;Minimum price&rdquo; shown.
-            </p>
+            <p className="text-lg font-black leading-snug mb-1 text-slate-900 dark:text-white">Profit goal: {MARGIN_TARGET}% per item</p>
+            {belowTarget.length > 0 && (
+              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                {belowTarget.length} of {orders.length} items can start at a higher bid next time to reach the goal. The list below shows the starting bid for each.
+              </p>
+            )}
           </div>
         </div>
 
-        {/* Simple progress bar */}
         <div className="mt-4">
           <div className="flex items-center justify-between mb-1.5">
             <span className="text-xs font-bold text-slate-500">Your profit margin today</span>
-            <span className={`text-sm font-black ${overallMargin >= MARGIN_TARGET ? 'text-emerald-600' : overallMargin >= MARGIN_LOW ? 'text-amber-600' : 'text-red-600'}`}>
-              {overallMargin.toFixed(0)}% <span className="text-xs font-normal text-slate-400">(goal: 30%)</span>
+            <span className={`text-sm font-black ${onGoal ? 'text-emerald-600' : 'text-amber-600'}`}>
+              {overallMargin.toFixed(0)}% <span className="text-xs font-normal text-slate-400">(goal: {MARGIN_TARGET}%)</span>
             </span>
           </div>
           <div className="relative w-full h-5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
-            <div className={`h-full rounded-full ${overallMargin >= MARGIN_TARGET ? 'bg-emerald-500' : overallMargin >= MARGIN_LOW ? 'bg-amber-500' : 'bg-red-500'}`}
+            <div className={`h-full rounded-full ${onGoal ? 'bg-emerald-500' : 'bg-amber-500'}`}
               style={{ width: `${Math.min(100, Math.max(3, (overallMargin / 40) * 100))}%` }} />
             {/* Goal line */}
             <div className="absolute inset-y-0 w-0.5 bg-white/80" style={{ left: `${(MARGIN_TARGET / 40) * 100}%` }} />
           </div>
-          <div className="flex justify-between text-[10px] text-slate-400 mt-1">
-            <span>0%</span>
-            <span className="text-emerald-600 font-bold">← Goal is 30%</span>
-            <span>40%+</span>
+          <div className="relative h-4 text-[10px] text-slate-400 mt-1">
+            <span className="absolute left-0">0%</span>
+            <span className="absolute -translate-x-1/2 text-emerald-600 font-bold whitespace-nowrap" style={{ left: `${(MARGIN_TARGET / 40) * 100}%` }}>Goal {MARGIN_TARGET}%</span>
+            <span className="absolute right-0">40%+</span>
           </div>
         </div>
       </div>
@@ -1016,9 +999,9 @@ td{padding:8px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;vertical-alig
       {topDrags.length > 0 && (
         <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5">
           <p className="text-base font-black text-slate-900 dark:text-white mb-0.5">Items that need a higher price</p>
-          <p className="text-xs text-slate-400 mb-1">These {topDrags.length} items are hurting your margin the most.</p>
+          <p className="text-xs text-slate-400 mb-1">These {topDrags.length} items have the most room to grow.</p>
           <p className="text-xs text-slate-500 dark:text-slate-400 mb-4 leading-relaxed">
-            For each item below: look at <span className="font-bold text-slate-700 dark:text-slate-200">what you sold it for</span> vs <span className="font-bold text-slate-700 dark:text-slate-200">what you lost or earned</span>. Then use the <span className="font-bold text-emerald-600">green minimum price</span> as your starting bid next time.
+            For each item below: look at <span className="font-bold text-slate-700 dark:text-slate-200">what you sold it for</span> vs <span className="font-bold text-slate-700 dark:text-slate-200">the profit</span>. Then use the <span className="font-bold text-emerald-600">green minimum price</span> as your starting bid next time.
           </p>
           <div className="space-y-4">
             {topDrags.map((d, i) => (
@@ -1033,7 +1016,7 @@ td{padding:8px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;vertical-alig
                     <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                       {d.count > 1 && <p className="text-[11px] text-slate-400">Sold {d.count} times today</p>}
                       {d.losing
-                        ? <span className="text-[10px] font-black px-2 py-0.5 bg-red-500 text-white rounded-full">LOSING MONEY</span>
+                        ? <span className="text-[10px] font-black px-2 py-0.5 bg-red-500 text-white rounded-full">BELOW COST</span>
                         : <span className="text-[10px] font-black px-2 py-0.5 bg-amber-400 text-white rounded-full">BELOW 30% GOAL</span>}
                     </div>
                   </div>
@@ -1057,7 +1040,7 @@ td{padding:8px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;vertical-alig
                       : 'bg-amber-100 dark:bg-amber-900/30 border-amber-200 dark:border-amber-700'
                   }`}>
                     <p className={`text-[10px] font-bold mb-0.5 ${d.avgProfit < 0 ? 'text-red-500' : 'text-amber-600'}`}>
-                      {d.avgProfit < 0 ? 'You lost' : 'You earned'}
+                      Profit
                     </p>
                     <p className={`text-sm font-black ${d.avgProfit < 0 ? 'text-red-600 dark:text-red-400' : 'text-amber-700 dark:text-amber-400'}`}>
                       {d.avgProfit < 0 ? '−' : '+'}${fmtMoney(Math.abs(d.avgProfit))}
@@ -1097,7 +1080,7 @@ td{padding:8px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;vertical-alig
               <p className="text-sm font-black text-slate-900 dark:text-white">
                 See all {belowTarget.length} orders that need attention
               </p>
-              <p className="text-[11px] text-slate-400 mt-0.5">Tap to {showTable ? 'hide' : 'show'} the full list — sorted worst first</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">Tap to {showTable ? 'hide' : 'show'} the full list — biggest gap first</p>
             </div>
             <svg className={`w-5 h-5 text-slate-400 transition-transform ${showTable ? 'rotate-180' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
