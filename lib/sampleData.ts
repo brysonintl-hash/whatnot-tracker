@@ -17,7 +17,30 @@ export type SaleOrder = {
   shippingAddress?: string;
   /** Column P on the WN sheet: blank = good sale, else "failed" / "cancelled". */
   status?: string;
+  /** Column Q on the WN sheet: which Whatnot channel ran the show. */
+  channel?: Channel;
 };
+
+/** The Whatnot channels shows run on. */
+export type Channel = 'stackbargains' | 'swipebargains';
+
+export const CHANNELS: { id: Channel; label: string }[] = [
+  { id: 'stackbargains', label: 'Stack Bargains' },
+  { id: 'swipebargains', label: 'Swipe Bargains' },
+];
+
+export const channelLabel = (c: Channel) => CHANNELS.find(x => x.id === c)?.label ?? c;
+
+/**
+ * Reads column Q, written "stackbargains" or "swipebargains". Tabs from before
+ * the second channel have nothing there, and every one of those shows ran on
+ * Stack Bargains, so blank means Stack Bargains.
+ */
+export function parseChannel(v: string | undefined): Channel {
+  return (v ?? '').toLowerCase().replace(/[^a-z]/g, '').includes('swipe') ? 'swipebargains' : 'stackbargains';
+}
+
+export const channelOf = (o: { channel?: Channel }): Channel => o.channel ?? 'stackbargains';
 
 /**
  * "failed" (payment declined) and "cancelled" rows still carry a Sold and Cost

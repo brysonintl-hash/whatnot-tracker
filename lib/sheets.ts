@@ -1,5 +1,5 @@
 import { google } from 'googleapis';
-import { sampleSales, sampleInventory, SaleOrder, InventoryItem } from './sampleData';
+import { sampleSales, sampleInventory, SaleOrder, InventoryItem, parseChannel } from './sampleData';
 
 function getAuth() {
   const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
@@ -107,6 +107,7 @@ async function fetchSalesFromSheets(auth: NonNullable<ReturnType<typeof getAuth>
           livestream: parseInt(row[13]) || 1,
           shippingAddress: row[14] || '',
           status: row[15] || '',
+          channel: parseChannel(row[16]),
         });
       }
     });

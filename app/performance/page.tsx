@@ -6,7 +6,7 @@ import Sidebar from '@/components/Sidebar';
 import { useTheme } from '@/lib/useTheme';
 import type { Role } from '@/lib/types';
 import { PAY_TIERS, getPayTier, resolvePayTier, MARGIN_GATE_PCT, MARGIN_GATE_FROM_PROFIT } from '@/lib/payTiers';
-import { isVoided } from '@/lib/sampleData';
+import { isVoided, CHANNELS, channelLabel, channelOf, type Channel } from '@/lib/sampleData';
 import { BUSINESS_TZ, parseTimestamp, parseDurationStr, MAX_GAP_MS } from '@/lib/hostDay';
 import { buildTrendSeries, TREND_WINDOWS, type TrendPoint, type TrendOrder, type TrendMetric } from '@/lib/trends';
 import { Line } from 'react-chartjs-2';
@@ -18,8 +18,11 @@ type Session = { username: string; role: Role; name: string; hostName?: string |
 type Order = {
   tab: string; orderId: string; buyer: string; modelNum: string; productName: string;
   qty: number; sold: number; cost: number; earn: number; profit: number; margin: number;
-  timestamp: string; host: string; livestream: number; status?: string;
+  timestamp: string; host: string; livestream: number; status?: string; channel?: Channel;
 };
+
+/** Remembers which channel this browser last looked at. */
+const CHANNEL_KEY = 'performance.channel';
 
 const HOST_COLORS = ['#F59E0B', '#DC2626', '#3B82F6', '#10B981', '#8B5CF6', '#EC4899', '#F97316'];
 
@@ -801,7 +804,7 @@ function TierHistorySection({ allOrders, myName }: { allOrders: Order[]; myName:
 const MARGIN_LOW    = 20;
 const MARGIN_TARGET = 30;
 
-function MarginAnalyzer({ orders, date }: { orders: Order[]; date?: string }) {
+function MarginAnalyzer({ orders, date, brand = 'Stack Bargains' }: { orders: Order[]; date?: string; brand?: string }) {
   const [showTable, setShowTable] = useState(false);
 
   if (orders.length === 0) return null;
@@ -895,7 +898,7 @@ td{padding:8px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;vertical-alig
 .footer{margin-top:32px;font-size:10px;color:#94a3b8;text-align:center;border-top:1px solid #e2e8f0;padding-top:12px}
 @media print{@page{margin:14mm}body{padding:0}}
 </style></head><body>
-<h1>Stack Bargains — Pricing Action List</h1>
+<h1>${brand} — Pricing Action List</h1>
 <p class="sub">${dateLabel} &nbsp;·&nbsp; ${belowTarget.length} items need a higher starting bid &nbsp;·&nbsp; Exported ${new Date().toLocaleString('en-US')}</p>
 <p class="goal">Goal: 30% profit margin per item</p>
 <br/>
@@ -1449,6 +1452,14 @@ export default function PerformancePage() {
   const [view, setView] = useState<'stats' | 'calendar'>('stats');
   const [basePayRate, setBasePayRate] = useState<string>('');
   const [showTierInfo, setShowTierInfo] = useState(false);
+  const [channel, setChannel] = useState<Channel>('stackbargains');
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(CHANNEL_KEY);
+      if (CHANNELS.some(c => c.id === saved)) setChannel(saved as Channel);
+    } catch { /* private window: start on Stack Bargains */ }
+  }, []);
 
   const today = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
@@ -1469,14 +1480,37 @@ export default function PerformancePage() {
     }).catch(e => { setError(e.message); setLoading(false); });
   }, []);
 
+  // Everything below is one channel's shows. The sheet holds both.
+  const channelOrders = useMemo(() => orders.filter(o => channelOf(o) === channel), [orders, channel]);
+
+  // How many show dates each channel has, for the switch.
+  const channelDays = useMemo(() => {
+    const out = {} as Record<Channel, number>;
+    for (const c of CHANNELS) out[c.id] = new Set(orders.filter(o => channelOf(o) === c.id).map(o => o.tab)).size;
+    return out;
+  }, [orders]);
+
   // All available show dates sorted newest → oldest
   const showDates = useMemo(() => {
-    const tabs = Array.from(new Set(orders.map(o => o.tab).filter(Boolean)));
+    const tabs = Array.from(new Set(channelOrders.map(o => o.tab).filter(Boolean)));
     return tabs
       .sort((a, b) => parseTabDate(b).getTime() - parseTabDate(a).getTime())
       .map(tabToISO)
       .filter(Boolean);
-  }, [orders]);
+  }, [channelOrders]);
+
+  // The other channel may not have run on the date being looked at; land on
+  // its newest show rather than an empty page.
+  function pickChannel(c: Channel) {
+    if (c === channel) return;
+    setChannel(c);
+    try { localStorage.setItem(CHANNEL_KEY, c); } catch { /* not remembered, still switches */ }
+    const tabs = new Set(orders.filter(o => channelOf(o) === c).map(o => o.tab));
+    if (!selectedDate || !tabs.has(isoToTab(selectedDate))) {
+      const newest = Array.from(tabs).sort((a, b) => parseTabDate(b).getTime() - parseTabDate(a).getTime())[0];
+      setSelectedDate(newest ? tabToISO(newest) : '');
+    }
+  }
 
   // Default to most recent date once data loads
   useEffect(() => {
@@ -1494,8 +1528,8 @@ export default function PerformancePage() {
   const dayOrders = useMemo(() => {
     if (!selectedDate) return [];
     const targetTab = isoToTab(selectedDate);
-    return orders.filter(o => o.tab === targetTab);
-  }, [orders, selectedDate]);
+    return channelOrders.filter(o => o.tab === targetTab);
+  }, [channelOrders, selectedDate]);
 
   const hostStats = useMemo(() => computeHostStats(dayOrders), [dayOrders]);
 
@@ -1515,7 +1549,7 @@ export default function PerformancePage() {
     const since = until - BENCHMARK_DAYS * 86400000;
 
     const byTab: Record<string, Order[]> = {};
-    for (const o of orders) {
+    for (const o of channelOrders) {
       if (!o.tab || o.tab === currentTab) continue;
       const t = parseTabDate(o.tab).getTime();
       if (!(t >= since && t < until)) continue;
@@ -1547,7 +1581,7 @@ export default function PerformancePage() {
       };
     }
     return out;
-  }, [orders, selectedDate]);
+  }, [channelOrders, selectedDate]);
 
   /**
    * A host sees only the shows on the sheet host name an admin linked to their
@@ -1629,6 +1663,24 @@ export default function PerformancePage() {
             <TeamCalendar entries={tkEntries} orders={orders} />
           ) : (
             <>
+              {/* Channel */}
+              <div role="tablist" aria-label="Channel" className="flex gap-1 p-1 mb-4 w-full sm:w-fit bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm">
+                {CHANNELS.map(c => {
+                  const on = c.id === channel;
+                  return (
+                    <button key={c.id} role="tab" aria-selected={on} onClick={() => pickChannel(c.id)}
+                      title={`${channelDays[c.id]} show date${channelDays[c.id] === 1 ? '' : 's'} on ${c.label}`}
+                      className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-sm font-bold whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${on
+                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 hover:bg-slate-50 dark:hover:text-slate-200 dark:hover:bg-slate-700'}`}>
+                      <span className={`w-2 h-2 rounded-full flex-shrink-0 ${c.id === 'swipebargains' ? 'bg-violet-500' : 'bg-red-500'}`} />
+                      {c.label}
+                      <span className={`hidden sm:inline text-xs font-semibold tabular-nums ${on ? 'opacity-60' : 'text-slate-400'}`}>{channelDays[c.id]}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
               {/* Date picker bar */}
               <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm p-4 mb-6 flex items-center justify-between gap-4">
                 <button
@@ -1679,6 +1731,14 @@ export default function PerformancePage() {
                     Nothing is shown until then, so you never see another host&apos;s numbers by mistake.
                   </p>
                 </div>
+              ) : channelOrders.length === 0 ? (
+                <div className="flex flex-col items-center justify-center h-48 text-center">
+                  <div className="text-4xl mb-3">📺</div>
+                  <p className="text-slate-500 dark:text-slate-400 font-semibold text-sm">No {channelLabel(channel)} shows yet</p>
+                  <p className="text-slate-400 text-xs mt-1 max-w-sm">
+                    Sales rows with <span className="font-mono">{channel}</span> in the Channel column (Q) of the sales sheet show up here.
+                  </p>
+                </div>
               ) : dayOrders.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-48 text-center">
                   <div className="text-4xl mb-3">📅</div>
@@ -1694,7 +1754,7 @@ export default function PerformancePage() {
                         {isoToDisplay(selectedDate)}
                       </h2>
                       <p className="text-xs text-slate-400 mt-0.5">
-                        Daily Tier Performance · {visibleHostStats.length} livestream{visibleHostStats.length !== 1 ? 's' : ''} · {hostDayOrders.length} items ran
+                        {channelLabel(channel)} · Daily Tier Performance · {visibleHostStats.length} livestream{visibleHostStats.length !== 1 ? 's' : ''} · {hostDayOrders.length} items ran
                       </p>
                     </div>
                     <button
@@ -1914,11 +1974,11 @@ export default function PerformancePage() {
                       Failed/cancelled rows have no profit recorded, so they'd
                       otherwise be flagged here as underpriced items. */}
                   {(session?.role === 'admin' || session?.role === 'manager' || session?.role === 'host') && (
-                    <MarginAnalyzer orders={hostDayOrders.filter(o => !isVoided(o))} date={selectedDate} />
+                    <MarginAnalyzer orders={hostDayOrders.filter(o => !isVoided(o))} date={selectedDate} brand={channelLabel(channel)} />
                   )}
 
                   <TierHistorySection
-                    allOrders={orders}
+                    allOrders={channelOrders}
                     myName={session?.role === 'host' ? (session.hostName ?? '') : null}
                   />
                 </>
