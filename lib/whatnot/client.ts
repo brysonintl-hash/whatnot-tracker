@@ -1,7 +1,9 @@
 // ─── Whatnot Seller API client ─────────────────────────────────────────────
 //
 // One place that knows about the token, the rate limit and the cursor, so the
-// rest of the app asks for orders and gets orders.
+// rest of the app asks for orders and gets orders. Each Whatnot seller account
+// has its own token; `whatnot` is the main one (Stack Bargains), and
+// makeClient builds the same calls for another account's token.
 //
 // Three things learned from the live API that shape this file:
 //
@@ -36,20 +38,23 @@ export class WhatnotError extends Error {
   }
 }
 
-export function hasToken(): boolean {
-  return Boolean(process.env.WHATNOT_API_KEY);
+export function hasToken(envName = 'WHATNOT_API_KEY'): boolean {
+  return Boolean(process.env[envName]);
 }
 
-function token(): string {
-  const t = process.env.WHATNOT_API_KEY;
-  if (!t) throw new WhatnotError('WHATNOT_API_KEY is not set', 0, 'no-token');
+/** Reads the token when a call is made, so setting it needs no restart of anything holding a client. */
+type Auth = () => string;
+const tokenFrom = (envName: string): Auth => () => {
+  const t = process.env[envName];
+  if (!t) throw new WhatnotError(`${envName} is not set`, 0, 'no-token');
   return t;
-}
+};
 
 // ─── Rate limiting ──────────────────────────────────────────────────────────
 //
 // A single shared gate. Every call waits its turn, so a sync and a page load
-// racing each other still add up to one budget rather than two.
+// racing each other still add up to one budget rather than two. Both seller
+// accounts go through it too, which is more careful than either needs.
 
 let budget = Number(process.env.WHATNOT_RATE_LIMIT) || 10; // until the server says otherwise
 let windowStart = 0;
@@ -96,7 +101,7 @@ const MAX_RETRIES = 4;
  * A 5xx after the server has acted would otherwise send the change twice;
  * a 429 is still retried, because a refused request was never acted on.
  */
-async function request<T>(path: string, init?: RequestInit, opts: { retryServerErrors?: boolean } = {}): Promise<T> {
+async function requestAs<T>(auth: Auth, path: string, init?: RequestInit, opts: { retryServerErrors?: boolean } = {}): Promise<T> {
   const retryServerErrors = opts.retryServerErrors ?? true;
   let lastErr: unknown;
 
@@ -105,7 +110,7 @@ async function request<T>(path: string, init?: RequestInit, opts: { retryServerE
       fetch(`${BASE}${path}`, {
         ...init,
         headers: {
-          Authorization: `Bearer ${token()}`,
+          Authorization: `Bearer ${auth()}`,
           ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
           ...init?.headers,
         },
@@ -158,14 +163,14 @@ export type PageOpts = {
   onPage?: (rows: unknown[], total: number) => boolean | void;
 };
 
-async function pageAll<T>(path: string, opts: PageOpts = {}): Promise<T[]> {
+async function pageAllAs<T>(auth: Auth, path: string, opts: PageOpts = {}): Promise<T[]> {
   const out: T[] = [];
   let cursor: string | null = null;
 
   do {
     const sep = path.includes('?') ? '&' : '?';
     const url = `${path}${sep}limit=${MAX_PAGE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
-    const page: WnPage<T> = await request<WnPage<T>>(url);
+    const page: WnPage<T> = await requestAs<WnPage<T>>(auth, url);
     out.push(...page.data);
 
     if (opts.onPage?.(page.data, out.length) === false) break;
@@ -179,103 +184,116 @@ async function pageAll<T>(path: string, opts: PageOpts = {}): Promise<T[]> {
 
 // ─── Endpoints ──────────────────────────────────────────────────────────────
 
-export const whatnot = {
-  me: () => request<WnMe>('/users/me'),
+/** Every call, made with the token in `envName`. */
+export function makeClient(envName: string) {
+  const auth = tokenFrom(envName);
+  const request = <T,>(path: string, init?: RequestInit, opts?: { retryServerErrors?: boolean }) =>
+    requestAs<T>(auth, path, init, opts);
+  const pageAll = <T,>(path: string, opts?: PageOpts) => pageAllAs<T>(auth, path, opts);
 
-  /**
-   * Newest first. The API takes no filters, so `since` and `knownIds` are
-   * applied here: we page from the top and stop as soon as the data stops
-   * being new, rather than pulling all ~79k orders every time.
-   */
-  async listOrders(opts: PageOpts & { since?: string; knownIds?: Set<string> } = {}): Promise<WnOrder[]> {
-    const out: WnOrder[] = [];
-    let stop = false;
+  return {
+    me: () => request<WnMe>('/users/me'),
 
-    await pageAll<WnOrder>('/orders', {
-      onPage: rows => {
-        for (const o of rows as WnOrder[]) {
-          // Newest-first, so the first order older than `since` — or the
-          // first one we already hold — means every order after it is too.
-          if (opts.since && o.created_at < opts.since) { stop = true; break; }
-          if (opts.knownIds?.has(o.id)) { stop = true; break; }
-          out.push(o);
-          if (opts.max && out.length >= opts.max) { stop = true; break; }
-        }
-        if (opts.onPage?.(out, out.length) === false) stop = true;
-        return !stop;
-      },
-    });
+    /**
+     * Newest first. The API takes no filters, so `since` and `knownIds` are
+     * applied here: we page from the top and stop as soon as the data stops
+     * being new, rather than pulling all ~79k orders every time.
+     */
+    async listOrders(opts: PageOpts & { since?: string; knownIds?: Set<string> } = {}): Promise<WnOrder[]> {
+      const out: WnOrder[] = [];
+      let stop = false;
 
-    return out;
-  },
+      await pageAll<WnOrder>('/orders', {
+        onPage: rows => {
+          for (const o of rows as WnOrder[]) {
+            // Newest-first, so the first order older than `since` — or the
+            // first one we already hold — means every order after it is too.
+            if (opts.since && o.created_at < opts.since) { stop = true; break; }
+            if (opts.knownIds?.has(o.id)) { stop = true; break; }
+            out.push(o);
+            if (opts.max && out.length >= opts.max) { stop = true; break; }
+          }
+          if (opts.onPage?.(out, out.length) === false) stop = true;
+          return !stop;
+        },
+      });
 
-  getOrder: (id: string) => request<WnOrder>(`/orders/${encodeURIComponent(id)}`),
+      return out;
+    },
 
-  /** One call per order — the only way to get what was actually sold. */
-  listOrderItems: (orderId: string) =>
-    pageAll<WnOrderItem>(`/orders/${encodeURIComponent(orderId)}/items`),
+    getOrder: (id: string) => request<WnOrder>(`/orders/${encodeURIComponent(id)}`),
 
-  /**
-   * `status` is one of the few filters the API really honours — without
-   * status=ended you only get upcoming shows.
-   */
-  listShows: (status?: WnShowStatus, opts: PageOpts = {}) =>
-    pageAll<WnShow>(`/shows${status ? `?status=${status}` : ''}`, opts),
+    /** One call per order — the only way to get what was actually sold. */
+    listOrderItems: (orderId: string) =>
+      pageAll<WnOrderItem>(`/orders/${encodeURIComponent(orderId)}/items`),
 
-  getShow: (id: string) => request<WnShow>(`/shows/${encodeURIComponent(id)}`),
+    /**
+     * `status` is one of the few filters the API really honours — without
+     * status=ended you only get upcoming shows.
+     */
+    listShows: (status?: WnShowStatus, opts: PageOpts = {}) =>
+      pageAll<WnShow>(`/shows${status ? `?status=${status}` : ''}`, opts),
 
-  getShowAnalytics: (showId: string) =>
-    request<WnShowAnalytics>(`/analytics/shows/${encodeURIComponent(showId)}`),
+    getShow: (id: string) => request<WnShow>(`/shows/${encodeURIComponent(id)}`),
 
-  listProducts: (opts: PageOpts = {}) => pageAll<WnProduct>('/products', opts),
-  getProduct: (id: string) => request<WnProduct>(`/products/${encodeURIComponent(id)}`),
+    getShowAnalytics: (showId: string) =>
+      request<WnShowAnalytics>(`/analytics/shows/${encodeURIComponent(showId)}`),
 
-  /** Stock and starting prices live here, not on the product. */
-  listVariants: (productId: string) =>
-    pageAll<WnVariant>(`/products/${encodeURIComponent(productId)}/variants`),
+    listProducts: (opts: PageOpts = {}) => pageAll<WnProduct>('/products', opts),
+    getProduct: (id: string) => request<WnProduct>(`/products/${encodeURIComponent(id)}`),
 
-  listShipments: (opts: PageOpts = {}) => pageAll<WnShipment>('/shipments', opts),
-  getShipment: (id: string) => request<WnShipment>(`/shipments/${encodeURIComponent(id)}`),
-  listShipmentItems: (shipmentId: string) =>
-    pageAll<WnShipmentItem>(`/shipments/${encodeURIComponent(shipmentId)}/items`),
+    /** Stock and starting prices live here, not on the product. */
+    listVariants: (productId: string) =>
+      pageAll<WnVariant>(`/products/${encodeURIComponent(productId)}/variants`),
 
-  /**
-   * Newest first, stopping at the first parcel created before `since`.
-   * Like /orders, /shipments takes no date filter.
-   */
-  async listShipmentsSince(since: string, max = 3000): Promise<WnShipment[]> {
-    const out: WnShipment[] = [];
-    let stop = false;
-    await pageAll<WnShipment>('/shipments', {
-      onPage: rows => {
-        for (const s of rows as WnShipment[]) {
-          if (s.created_at && s.created_at < since) { stop = true; break; }
-          out.push(s);
-          if (out.length >= max) { stop = true; break; }
-        }
-        return !stop;
-      },
-    });
-    return out;
-  },
+    listShipments: (opts: PageOpts = {}) => pageAll<WnShipment>('/shipments', opts),
+    getShipment: (id: string) => request<WnShipment>(`/shipments/${encodeURIComponent(id)}`),
+    listShipmentItems: (shipmentId: string) =>
+      pageAll<WnShipmentItem>(`/shipments/${encodeURIComponent(shipmentId)}/items`),
 
-  /**
-   * Ask Whatnot to buy the label with the shipment's saved settings — the same
-   * thing as the Generate Label button in Seller Hub. Needs write:shipments.
-   *
-   * A 200 only means queued: the label turns up on the shipment a few seconds
-   * later, and a failure in Whatnot's worker after that is not reported back.
-   */
-  generateLabel: (shipmentId: string) =>
-    request<{ shipment_id: string }>(
-      `/shipments/${encodeURIComponent(shipmentId)}/generate_label`,
-      { method: 'POST' },
-      { retryServerErrors: false },
-    ),
+    /**
+     * Newest first, stopping at the first parcel created before `since`.
+     * Like /orders, /shipments takes no date filter.
+     */
+    async listShipmentsSince(since: string, max = 3000): Promise<WnShipment[]> {
+      const out: WnShipment[] = [];
+      let stop = false;
+      await pageAll<WnShipment>('/shipments', {
+        onPage: rows => {
+          for (const s of rows as WnShipment[]) {
+            if (s.created_at && s.created_at < since) { stop = true; break; }
+            out.push(s);
+            if (out.length >= max) { stop = true; break; }
+          }
+          return !stop;
+        },
+      });
+      return out;
+    },
 
-  /** Current per-second ceiling, as last reported by the server. */
-  rateBudget: () => budget,
-};
+    /**
+     * Ask Whatnot to buy the label with the shipment's saved settings — the same
+     * thing as the Generate Label button in Seller Hub. Needs write:shipments.
+     *
+     * A 200 only means queued: the label turns up on the shipment a few seconds
+     * later, and a failure in Whatnot's worker after that is not reported back.
+     */
+    generateLabel: (shipmentId: string) =>
+      request<{ shipment_id: string }>(
+        `/shipments/${encodeURIComponent(shipmentId)}/generate_label`,
+        { method: 'POST' },
+        { retryServerErrors: false },
+      ),
+
+    /** Current per-second ceiling, as last reported by the server. */
+    rateBudget: () => budget,
+  };
+}
+
+export type WhatnotClient = ReturnType<typeof makeClient>;
+
+/** The main seller account, Stack Bargains. */
+export const whatnot: WhatnotClient = makeClient('WHATNOT_API_KEY');
 
 /**
  * Run `fn` over `items` with a few in flight at once.

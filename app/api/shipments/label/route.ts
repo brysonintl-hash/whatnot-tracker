@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
-import { whatnot, hasToken, WhatnotError } from '@/lib/whatnot/client';
-import * as wnStore from '@/lib/whatnot/store';
+import { WhatnotError } from '@/lib/whatnot/client';
+import { accountFor, isConnected, parseChannel, shipStoreFor, whatnotFor } from '@/lib/whatnot/accounts';
 import { packageOf, statusLabel } from '@/lib/whatnot/shipQueue';
+import type { Channel } from '@/lib/sampleData';
 import { getLedger, recordEvent } from '@/lib/shipmentLedger';
 import { canLabel, validShipmentId } from '@/lib/shipmentAccess';
 import type { WnShipment } from '@/lib/whatnot/types';
@@ -24,14 +25,17 @@ const ACTION_TEXT: Record<string, string> = {
   package_review_required: 'Whatnot wants the package details reviewed first. Open it in Whatnot to check them.',
 };
 
-function refusal(e: unknown): { status: number; error: string } {
+/** Names the account in the message when it isn't the main one, since each has its own key. */
+function refusal(e: unknown, channel: Channel = 'stackbargains'): { status: number; error: string } {
+  const key = channel === 'stackbargains' ? 'The website\'s Whatnot key' : `The ${accountFor(channel).label} Whatnot key`;
+  const seller = channel === 'stackbargains' ? 'the seller account' : `the ${accountFor(channel).label} account`;
   if (!(e instanceof WhatnotError)) {
     return { status: 502, error: `Could not reach Whatnot: ${e instanceof Error ? e.message : String(e)}` };
   }
   const detail = e.message ? ` (Whatnot said: ${e.message})` : '';
   switch (e.status) {
     case 403:
-      return { status: 403, error: `Whatnot refused. The website's Whatnot key isn't allowed to make labels — it needs the "write:shipments" permission — or the seller account needs verification.${detail}` };
+      return { status: 403, error: `Whatnot refused. ${key} isn't allowed to make labels — it needs the "write:shipments" permission — or ${seller} needs verification.${detail}` };
     case 404:
       return { status: 404, error: `Whatnot can't find this shipment any more. It may have been combined into another one — refresh the list.${detail}` };
     case 409:
@@ -62,9 +66,12 @@ function shape(s: WnShipment) {
 export async function POST(req: NextRequest) {
   const session = await getSession();
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  if (!hasToken()) return NextResponse.json({ error: 'WHATNOT_API_KEY is not set on the server.' }, { status: 503 });
+  const body = await req.json().catch(() => ({}));
+  const { shipmentId } = body;
+  const channel = parseChannel(body.channel);
+  if (!isConnected(channel)) return NextResponse.json({ error: `${accountFor(channel).tokenEnv} is not set on the server.` }, { status: 503 });
+  const whatnot = whatnotFor(channel);
 
-  const { shipmentId } = await req.json().catch(() => ({}));
   if (!validShipmentId(shipmentId)) return NextResponse.json({ error: 'Not a Whatnot shipment id' }, { status: 400 });
   if (!canLabel(session)) return NextResponse.json({ error: 'Your account can\'t make shipping labels.' }, { status: 403 });
   if (inFlight.has(shipmentId)) {
@@ -78,10 +85,10 @@ export async function POST(req: NextRequest) {
     try {
       fresh = await whatnot.getShipment(shipmentId);
     } catch (e) {
-      const r = refusal(e);
+      const r = refusal(e, channel);
       return NextResponse.json({ error: r.error }, { status: r.status });
     }
-    wnStore.putShipments([fresh]);
+    shipStoreFor(channel).putShipments([fresh]);
 
     if (fresh.status !== 'created') {
       return NextResponse.json({
@@ -113,7 +120,7 @@ export async function POST(req: NextRequest) {
     try {
       await whatnot.generateLabel(shipmentId);
     } catch (e) {
-      const r = refusal(e);
+      const r = refusal(e, channel);
       recordEvent({ shipmentId, kind: 'label-failed', by: session.username, byName: session.name, at, note: r.error });
       return NextResponse.json({ error: r.error }, { status: r.status });
     }
@@ -132,12 +139,14 @@ export async function GET(req: NextRequest) {
   const id = req.nextUrl.searchParams.get('id');
   if (!validShipmentId(id)) return NextResponse.json({ error: 'Not a Whatnot shipment id' }, { status: 400 });
   if (!canLabel(session)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  const channel = parseChannel(req.nextUrl.searchParams.get('channel'));
+  if (!isConnected(channel)) return NextResponse.json({ error: `${accountFor(channel).tokenEnv} is not set on the server.` }, { status: 503 });
   try {
-    const fresh = await whatnot.getShipment(id);
-    wnStore.putShipments([fresh]);
+    const fresh = await whatnotFor(channel).getShipment(id);
+    shipStoreFor(channel).putShipments([fresh]);
     return NextResponse.json(shape(fresh));
   } catch (e) {
-    const r = refusal(e);
+    const r = refusal(e, channel);
     return NextResponse.json({ error: r.error }, { status: r.status });
   }
 }

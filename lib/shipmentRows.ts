@@ -4,13 +4,16 @@
 // opened in (or the marketplace), with who made its label here and any
 // problems.
 
-import * as wnStore from './whatnot/store';
-import { getContents, tabOf, viewOf, WINDOW_DAYS, type ShipmentLine, type ShipmentView } from './whatnot/shipQueue';
+import { MAIN_CHANNEL, shipStoreFor } from './whatnot/accounts';
+import { queueFor, tabOf, viewOf, WINDOW_DAYS, type ShipmentLine, type ShipmentView } from './whatnot/shipQueue';
 import type { WnShow } from './whatnot/types';
+import type { Channel } from './sampleData';
 import { eventsByShipment, getLedger, handlerOf, type ErrorReport, type Handler, type LedgerEvent } from './shipmentLedger';
 
 export type QueueRow = {
   shipmentId: string;
+  /** Which seller account the parcel belongs to; its label is made with that account's key. */
+  channel: Channel;
   tab: string;
   wn: ShipmentView;
   /** Whoever made the label on this site; null if nobody has, or it was made in Whatnot. */
@@ -39,19 +42,20 @@ function homeOf(lines: ShipmentLine[] | undefined): ScopeId | null {
   return first.showId ? `show:${first.showId}` : 'marketplace';
 }
 
-export function buildRows(now = Date.now()): QueueRow[] {
-  const contents = getContents();
+export function buildRows(channel: Channel = MAIN_CHANNEL, now = Date.now()): QueueRow[] {
+  const contents = queueFor(channel).getContents();
   const ledger = getLedger();
   const events = eventsByShipment(ledger.events);
   const since = new Date(now - WINDOW_DAYS * 86_400_000).toISOString();
 
-  return wnStore.getShipments()
+  return shipStoreFor(channel).getShipments()
     .filter(s => s.created_at && s.created_at >= since)
     .map(s => {
       const ev = events.get(s.id) ?? [];
       const lines = contents[s.id]?.lines;
       return {
         shipmentId: s.id,
+        channel,
         tab: tabOf(s.created_at!),
         wn: viewOf(s, contents[s.id], now),
         handler: handlerOf(ev),

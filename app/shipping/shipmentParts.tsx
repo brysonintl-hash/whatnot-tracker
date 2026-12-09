@@ -57,6 +57,8 @@ export type Problem = {
 
 export type ShipmentRow = {
   shipmentId: string;
+  /** 'stackbargains' or 'swipebargains': which Whatnot account the parcel is on. */
+  channel: string;
   tab: string;
   wn: WnView;
   handler: Handler | null;
@@ -320,7 +322,7 @@ export function ShipmentPanel({
     pkgBusy.current = true;
     setPkgChecking(true);
     try {
-      const r = await fetch(`/api/shipments/label?id=${row.shipmentId}`);
+      const r = await fetch(`/api/shipments/label?id=${row.shipmentId}&channel=${row.channel}`);
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { toast({ tone: 'error', text: d.error || 'Couldn\'t read the shipment from Whatnot.' }); return; }
       const was = pkgBefore.current;
@@ -335,7 +337,7 @@ export function ShipmentPanel({
       pkgBusy.current = false;
       setPkgChecking(false);
     }
-  }, [row.shipmentId, toast, onReload]);
+  }, [row.shipmentId, row.channel, toast, onReload]);
 
   useEffect(() => {
     if (!pkgWatch) return;
@@ -354,7 +356,7 @@ export function ShipmentPanel({
   useEffect(() => {
     if (wn.lines) { setLines(wn.lines); return; }
     let live = true;
-    fetch(`/api/shipments/contents?id=${row.shipmentId}`)
+    fetch(`/api/shipments/contents?id=${row.shipmentId}&channel=${row.channel}`)
       .then(async r => {
         const d = await r.json().catch(() => ({}));
         if (!live) return;
@@ -468,12 +470,12 @@ export function ShipmentPanel({
           {wn.hasLabel && canMake && (
             <>
               <Tip content="Opens the label with Whatnot's packing slip, so you can check the box against it.">
-                <a href={`/api/shipments/label/print?id=${row.shipmentId}`} target="_blank" rel="noopener noreferrer" className={btnDark}>
+                <a href={`/api/shipments/label/print?id=${row.shipmentId}&channel=${row.channel}`} target="_blank" rel="noopener noreferrer" className={btnDark}>
                   <I.printer className="w-4 h-4" />Print label
                 </a>
               </Tip>
               <Tip content="Just the 4×6 label, for a thermal printer.">
-                <a href={`/api/shipments/label/print?id=${row.shipmentId}&doc=label`} target="_blank" rel="noopener noreferrer" className={btnGhost}>Label only</a>
+                <a href={`/api/shipments/label/print?id=${row.shipmentId}&channel=${row.channel}&doc=label`} target="_blank" rel="noopener noreferrer" className={btnGhost}>Label only</a>
               </Tip>
             </>
           )}

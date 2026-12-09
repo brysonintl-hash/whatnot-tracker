@@ -23,6 +23,12 @@ type SortKey = 'newest' | 'oldest' | 'due' | 'packing' | 'value' | 'buyer';
 /** `by`: a username, 'whatnot' for labels made in Whatnot, or '' for anyone. */
 type Extra = { cancel: boolean; overdue: boolean; hazmat: boolean; problems: boolean; multi: boolean; by: string };
 
+/** Each Whatnot seller account the desk makes labels for, and whether the server has its key. */
+type ChannelInfo = { id: string; label: string; connected: boolean };
+const MAIN_CHANNEL = 'stackbargains';
+/** Remembers which channel this browser last packed for. */
+const CHANNEL_KEY = 'shipping.channel';
+
 /** Rows drawn at once; "All shows" over ten days runs to a thousand or more. */
 const PAGE = 100;
 
@@ -94,6 +100,12 @@ export default function ShipmentQueue({
 
   // ── Data ──
   const [rows, setRows] = useState<ShipmentRow[]>([]);
+  const [channel, setChannel] = useState(MAIN_CHANNEL);
+  const channelRef = useRef(MAIN_CHANNEL);
+  const [channels, setChannels] = useState<ChannelInfo[]>([]);
+  // Only the newest request's answer is shown, so a slow poll for the channel
+  // just left can't put its rows back on screen.
+  const latest = useRef(0);
   const [scopes, setScopes] = useState<Scope[]>([]);
   const [scope, setScope] = useState('');
   const scopeRef = useRef('');
@@ -108,10 +120,17 @@ export default function ShipmentQueue({
     if (t) qs.set('scope', t);
     if (opts.refresh) qs.set('refresh', '1');
     if (opts.shipment) qs.set('shipment', opts.shipment);
+    qs.set('channel', channelRef.current);
+    const mine = ++latest.current;
     try {
       const res = await fetch(`/api/shipments?${qs}`);
       const data = await res.json();
+      if (mine !== latest.current) return;
       if (res.ok) {
+        // The server may answer for another channel: the parcel a link points
+        // at, or the main one when this one's key is gone.
+        if (typeof data.channel === 'string') { channelRef.current = data.channel; setChannel(data.channel); }
+        setChannels(Array.isArray(data.channels) ? data.channels : []);
         setRows(Array.isArray(data.rows) ? data.rows : []);
         setScopes(Array.isArray(data.scopes) ? data.scopes : []);
         setUnmatched(typeof data.unmatched === 'number' ? data.unmatched : 0);
@@ -124,6 +143,10 @@ export default function ShipmentQueue({
   }, []);
 
   useEffect(() => {
+    try {
+      const saved = localStorage.getItem(CHANNEL_KEY);
+      if (saved) { channelRef.current = saved; setChannel(saved); }
+    } catch { /* private window: start on the main channel */ }
     load();
     // For "whose error" when reporting a problem on a label made in Whatnot.
     if (isManager) fetch('/api/shipments/people').then(r => (r.ok ? r.json() : [])).then(d => setPeople(Array.isArray(d) ? d : [])).catch(() => {});
@@ -191,6 +214,23 @@ export default function ShipmentQueue({
   const baseCount = view === 'mine' ? mine.length : rows.length;
   function clearFilters() { setWnFilter(null); setExtra(NO_EXTRA); setSearch(''); }
 
+  // ── Channels ──
+  const connectedChannels = channels.filter(c => c.connected);
+  function pickChannel(id: string) {
+    if (id === channelRef.current) return;
+    channelRef.current = id;
+    setChannel(id);
+    try { localStorage.setItem(CHANNEL_KEY, id); } catch { /* not remembered, still switches */ }
+    // Each channel has its own shows; start on its newest.
+    scopeRef.current = '';
+    setScope('');
+    setScopes([]);
+    setRows([]);
+    setExpanded(new Set());
+    setLoading(true);
+    load('');
+  }
+
   // ── Shows ──
   const current = scopes.find(x => x.id === scope);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -251,14 +291,14 @@ export default function ShipmentQueue({
   }, []);
 
   /** Watch a parcel until its label lands — Whatnot makes it a few seconds after we ask. */
-  const watch = useCallback((id: string, buyer: string | null) => {
+  const watch = useCallback((id: string, buyer: string | null, ch: string) => {
     if (polls.current.has(id)) return;
     setPhase(p => ({ ...p, [id]: 'waiting' }));
     let tries = 0;
     const t = setInterval(async () => {
       tries++;
       try {
-        const res = await fetch(`/api/shipments/label?id=${id}`);
+        const res = await fetch(`/api/shipments/label?id=${id}&channel=${ch}`);
         const d = await res.json();
         if (res.ok && d.hasLabel) {
           stopWatching(id);
@@ -281,7 +321,7 @@ export default function ShipmentQueue({
   }, []);
   // A request made before a reload is still worth watching.
   useEffect(() => {
-    for (const r of rows) if (recentRequest(r) && !polls.current.has(r.shipmentId)) watch(r.shipmentId, r.wn.buyer);
+    for (const r of rows) if (recentRequest(r) && !polls.current.has(r.shipmentId)) watch(r.shipmentId, r.wn.buyer, r.channel);
   }, [rows, watch]);
 
   async function makeLabel(r: ShipmentRow) {
@@ -291,12 +331,12 @@ export default function ShipmentQueue({
     setPhase(p => ({ ...p, [id]: 'requesting' }));
     try {
       const res = await fetch('/api/shipments/label', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shipmentId: id }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shipmentId: id, channel: r.channel }),
       });
       const d = await res.json().catch(() => ({}));
       setPhase(p => omit(p, id));
       if (res.ok || d.code === 'pending') {
-        watch(id, r.wn.buyer);
+        watch(id, r.wn.buyer, r.channel);
         if (res.ok) toast({ tone: 'info', text: `Asked Whatnot for ${who}'s label…` });
         load();
         return;
@@ -320,7 +360,7 @@ export default function ShipmentQueue({
 
   // ── Per-row actions ──
   const asking = (r: ShipmentRow) => Boolean(phase[r.shipmentId] || recentRequest(r));
-  const printHref = (r: ShipmentRow, labelOnly = false) => `/api/shipments/label/print?id=${r.shipmentId}${labelOnly ? '&doc=label' : ''}`;
+  const printHref = (r: ShipmentRow, labelOnly = false) => `/api/shipments/label/print?id=${r.shipmentId}&channel=${r.channel}${labelOnly ? '&doc=label' : ''}`;
 
   function menuFor(r: ShipmentRow): MenuItem[] {
     const items: MenuItem[] = [];
@@ -412,6 +452,23 @@ export default function ShipmentQueue({
     <div className="space-y-5">
       {/* ── Filter bar ── */}
       <div className="flex flex-wrap items-center gap-2.5">
+        {connectedChannels.length > 1 && (
+          <div role="tablist" aria-label="Channel" className="flex gap-1 p-1 rounded-xl border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 w-full sm:w-auto">
+            {connectedChannels.map(c => {
+              const on = c.id === channel;
+              return (
+                <button key={c.id} role="tab" aria-selected={on} onClick={() => pickChannel(c.id)}
+                  className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 h-9 px-3.5 rounded-lg text-sm font-semibold whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-[3px] focus-visible:ring-blue-500/30 ${on
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 hover:bg-slate-50 dark:hover:text-slate-200 dark:hover:bg-slate-700'}`}>
+                  <span className={`w-2 h-2 rounded-full flex-shrink-0 ${c.id === 'swipebargains' ? 'bg-violet-500' : 'bg-red-500'}`} />
+                  {c.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         <Tip className="max-w-full min-w-0" content={current ? `${plural(current.total, 'shipment')} ${scopeWord(current)} · ${current.pending} not shipped yet, ${current.needsLabel} of them still need a label. Click to pick another show.` : 'Pick a show'}>
           <button ref={pickerBtn} onClick={() => setPickerOpen(o => !o)} aria-haspopup="dialog" aria-expanded={pickerOpen}
             className={`${chipBase} max-w-full min-w-0 bg-slate-900 border-slate-900 text-white hover:bg-slate-700 dark:bg-white dark:border-white dark:text-slate-900 dark:hover:bg-slate-200 shadow-sm`}>

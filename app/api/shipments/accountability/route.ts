@@ -3,6 +3,7 @@ import { getSession } from '@/lib/auth';
 import { getClaims } from '@/lib/sheets';
 import * as wnStore from '@/lib/whatnot/store';
 import { getContents } from '@/lib/whatnot/shipQueue';
+import { ACCOUNTS, shipStoreFor } from '@/lib/whatnot/accounts';
 import {
   claimErrors, eventsByShipment, getLedger, handlerOf, scoreboard,
   type ClaimRef, type Handler,
@@ -61,7 +62,8 @@ export async function GET(req: NextRequest) {
     since,
   );
 
-  const buyers = new Map(wnStore.getShipments().map(s => [s.id, s.recipient?.username ?? null]));
+  // Labels from every channel count; their buyers come from each one's copy.
+  const buyers = new Map(ACCOUNTS.flatMap(a => shipStoreFor(a.channel).getShipments()).map(s => [s.id, s.recipient?.username ?? null]));
   const problems = all
     .filter(e => e.reportedAt && e.reportedAt >= since)
     .sort((a, b) => b.reportedAt.localeCompare(a.reportedAt))

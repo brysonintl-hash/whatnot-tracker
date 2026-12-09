@@ -18,13 +18,13 @@ import type { Bundle } from './bundles';
 const DATA_DIR = process.env.DATA_DIR || join(process.cwd(), 'data');
 const DIR = join(DATA_DIR, 'whatnot');
 
-function ensure(): void {
-  if (!existsSync(DIR)) mkdirSync(DIR, { recursive: true });
+function ensure(dir = DIR): void {
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 }
 
-function read<T>(file: string, fallback: T): T {
+function read<T>(file: string, fallback: T, dir = DIR): T {
   try {
-    const p = join(DIR, file);
+    const p = join(dir, file);
     if (existsSync(p)) return JSON.parse(readFileSync(p, 'utf8')) as T;
   } catch (e) {
     console.error(`whatnot store: could not read ${file}:`, e);
@@ -32,12 +32,12 @@ function read<T>(file: string, fallback: T): T {
   return fallback;
 }
 
-function write<T>(file: string, data: T): void {
+function write<T>(file: string, data: T, dir = DIR): void {
   try {
-    ensure();
+    ensure(dir);
     // Write beside the target and rename, so a crash mid-write leaves the
     // previous copy intact rather than a half-written file that won't parse.
-    const p = join(DIR, file);
+    const p = join(dir, file);
     const tmp = `${p}.tmp`;
     writeFileSync(tmp, JSON.stringify(data));
     renameSync(tmp, p);
@@ -51,10 +51,10 @@ function monthOf(iso: string): string {
   return iso.slice(0, 7);
 }
 
-function shardsFor(prefix: string): string[] {
+function shardsFor(prefix: string, dir = DIR): string[] {
   try {
-    ensure();
-    return readdirSync(DIR)
+    ensure(dir);
+    return readdirSync(dir)
       .filter(f => f.startsWith(`${prefix}-`) && f.endsWith('.json'))
       .sort();
   } catch {
@@ -64,9 +64,9 @@ function shardsFor(prefix: string): string[] {
 
 // ─── Sharded collections ────────────────────────────────────────────────────
 
-function readSharded<T>(prefix: string): T[] {
+function readSharded<T>(prefix: string, dir = DIR): T[] {
   const out: T[] = [];
-  for (const f of shardsFor(prefix)) out.push(...read<T[]>(f, []));
+  for (const f of shardsFor(prefix, dir)) out.push(...read<T[]>(f, [], dir));
   return out;
 }
 
@@ -78,6 +78,7 @@ function upsertSharded<T extends { id: string }>(
   prefix: string,
   rows: T[],
   dateOf: (row: T) => string,
+  dir = DIR,
 ): number {
   const byMonth = new Map<string, T[]>();
   for (const r of rows) {
@@ -90,13 +91,13 @@ function upsertSharded<T extends { id: string }>(
   let added = 0;
   for (const [month, incoming] of Array.from(byMonth.entries())) {
     const file = `${prefix}-${month}.json`;
-    const existing = read<T[]>(file, []);
+    const existing = read<T[]>(file, [], dir);
     const index = new Map(existing.map(r => [r.id, r]));
     for (const r of incoming) {
       if (!index.has(r.id)) added++;
       index.set(r.id, r);
     }
-    write(file, Array.from(index.values()));
+    write(file, Array.from(index.values()), dir);
   }
   return added;
 }
@@ -294,5 +295,50 @@ export function storeStats(): Record<string, number> {
     catalogProducts: Object.keys(getCatalog()).length,
     hostsAssigned: Object.keys(getHostAssignments()).length,
     bundles: getBundles().length,
+  };
+}
+
+// ─── Per-account copies for the shipping desk ──────────────────────────────
+//
+// The shipping queue runs for more than one seller account. Each needs its
+// own parcels, orders, shows and pictures, kept apart so nothing that reads
+// the main account (Telegram alerts, analytics) ever sees another's.
+
+export type ShipStore = {
+  getShipments(): WnShipment[];
+  putShipments(rows: WnShipment[]): number;
+  getOrders(): WnOrder[];
+  putOrders(rows: WnOrder[]): number;
+  getShows(): WnShow[];
+  putShows(rows: WnShow[]): number;
+  getCatalog(): Record<string, CatalogEntry>;
+};
+
+/** The main account's store, as the shipping queue sees it. */
+export const mainShipStore: ShipStore = { getShipments, putShipments, getOrders, putOrders, getShows, putShows, getCatalog };
+
+function upsertFile<T extends { id: string }>(file: string, rows: T[], dir: string): number {
+  const index = new Map(read<T[]>(file, [], dir).map(r => [r.id, r]));
+  let added = 0;
+  for (const r of rows) {
+    if (!index.has(r.id)) added++;
+    index.set(r.id, r);
+  }
+  write(file, Array.from(index.values()), dir);
+  return added;
+}
+
+/** Another account's store, in its own folder under DATA_DIR. */
+export function shipStoreAt(folder: string): ShipStore {
+  const dir = join(DATA_DIR, folder);
+  return {
+    getShipments: () => read<WnShipment[]>('shipments.json', [], dir),
+    putShipments: rows => upsertFile('shipments.json', rows, dir),
+    getOrders: () => readSharded<WnOrder>('orders', dir),
+    putOrders: rows => upsertSharded('orders', rows, o => o.created_at, dir),
+    getShows: () => read<WnShow[]>('shows.json', [], dir),
+    putShows: rows => upsertFile('shows.json', rows, dir),
+    // No catalogue is synced for these; pictures are asked of Whatnot instead.
+    getCatalog: () => ({}),
   };
 }

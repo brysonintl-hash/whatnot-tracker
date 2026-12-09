@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
-import { hasToken } from '@/lib/whatnot/client';
-import { contentsFor } from '@/lib/whatnot/shipQueue';
+import { queueFor } from '@/lib/whatnot/shipQueue';
+import { accountFor, isConnected, parseChannel } from '@/lib/whatnot/accounts';
 import { validShipmentId } from '@/lib/shipmentAccess';
 
 export const dynamic = 'force-dynamic';
@@ -12,9 +12,10 @@ export async function GET(req: NextRequest) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const id = req.nextUrl.searchParams.get('id');
   if (!validShipmentId(id)) return NextResponse.json({ error: 'Not a Whatnot shipment id' }, { status: 400 });
-  if (!hasToken()) return NextResponse.json({ error: 'WHATNOT_API_KEY is not set on the server.' }, { status: 503 });
+  const channel = parseChannel(req.nextUrl.searchParams.get('channel'));
+  if (!isConnected(channel)) return NextResponse.json({ error: `${accountFor(channel).tokenEnv} is not set on the server.` }, { status: 503 });
   try {
-    const c = await contentsFor(id);
+    const c = await queueFor(channel).contentsFor(id);
     if (!c) return NextResponse.json({ error: 'This shipment isn\'t in the Whatnot list yet — refresh first.' }, { status: 404 });
     return NextResponse.json({ lines: c.lines });
   } catch (e) {

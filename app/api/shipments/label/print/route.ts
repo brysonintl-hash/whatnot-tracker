@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth';
-import { whatnot } from '@/lib/whatnot/client';
-import * as wnStore from '@/lib/whatnot/store';
+import { isConnected, parseChannel, shipStoreFor, whatnotFor } from '@/lib/whatnot/accounts';
 import { recordEvent } from '@/lib/shipmentLedger';
 import { canLabel, validShipmentId } from '@/lib/shipmentAccess';
 
@@ -21,6 +20,7 @@ function page(message: string, status: number) {
  *
  * `?doc=label` gives the label alone, for a 4×6 printer; the default adds
  * Whatnot's packing slip so the packer can check the box against it.
+ * `?channel=` says which seller account the parcel belongs to.
  */
 export async function GET(req: NextRequest) {
   const session = await getSession();
@@ -29,13 +29,16 @@ export async function GET(req: NextRequest) {
   if (!validShipmentId(id)) return page('That isn\'t a Whatnot shipment.', 400);
   if (!canLabel(session)) return page('Your account can\'t print shipping labels.', 403);
 
+  const channel = parseChannel(req.nextUrl.searchParams.get('channel'));
+  if (!isConnected(channel)) return page('This channel isn\'t connected to Whatnot on the server yet.', 503);
+
   let fresh;
   try {
-    fresh = await whatnot.getShipment(id);
+    fresh = await whatnotFor(channel).getShipment(id);
   } catch (e) {
     return page(`Couldn't read the shipment from Whatnot: ${e instanceof Error ? e.message : String(e)}`, 502);
   }
-  wnStore.putShipments([fresh]);
+  shipStoreFor(channel).putShipments([fresh]);
 
   const labelOnly = req.nextUrl.searchParams.get('doc') === 'label';
   const url = labelOnly
