@@ -10,6 +10,7 @@ import { isVoided, CHANNELS, channelLabel, channelOf, type Channel } from '@/lib
 import { BUSINESS_TZ, parseTimestamp, parseDurationStr, MAX_GAP_MS } from '@/lib/hostDay';
 import { buildTrendSeries, TREND_WINDOWS, type TrendPoint, type TrendOrder, type TrendMetric } from '@/lib/trends';
 import { Line } from 'react-chartjs-2';
+import ViewersSection from './viewers';
 import { Chart as ChartJS, CategoryScale, LinearScale, LineElement, PointElement, Filler, Tooltip, Legend } from 'chart.js';
 
 ChartJS.register(CategoryScale, LinearScale, LineElement, PointElement, Filler, Tooltip, Legend);
@@ -1502,6 +1503,8 @@ export default function PerformancePage() {
     }
   }, [showDates]);
 
+  const openableDates = useMemo(() => new Set(showDates), [showDates]);
+
   // Prev / Next navigable dates
   const currentIdx = showDates.indexOf(selectedDate);
   const prevDate = currentIdx < showDates.length - 1 ? showDates[currentIdx + 1] : null; // older
@@ -1682,17 +1685,18 @@ export default function PerformancePage() {
               </div>
 
               {/* Date picker bar */}
-              <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm p-4 mb-6 flex items-center justify-between gap-4">
+              <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm p-3 sm:p-4 mb-6 flex items-center justify-between gap-2 sm:gap-4">
                 <button
                   onClick={() => prevDate && setSelectedDate(prevDate)}
                   disabled={!prevDate}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-bold border border-slate-200 dark:border-slate-600 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                  aria-label="Previous show"
+                  className="flex-shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-bold border border-slate-200 dark:border-slate-600 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
                 >
                   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
-                  Prev Show
+                  <span className="hidden sm:inline">Prev Show</span>
                 </button>
 
-                <div className="flex items-center gap-3 flex-1 justify-center">
+                <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0 justify-center">
                   <div className="text-center">
                     <p className="text-xs text-slate-400 font-semibold uppercase tracking-wide mb-1">Show Date</p>
                     <p className="text-lg font-black text-slate-900 dark:text-white">
@@ -1710,9 +1714,10 @@ export default function PerformancePage() {
                 <button
                   onClick={() => nextDate && setSelectedDate(nextDate)}
                   disabled={!nextDate}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-bold border border-slate-200 dark:border-slate-600 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                  aria-label="Next show"
+                  className="flex-shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-bold border border-slate-200 dark:border-slate-600 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
                 >
-                  Next Show
+                  <span className="hidden sm:inline">Next Show</span>
                   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>
                 </button>
               </div>
@@ -1982,6 +1987,14 @@ export default function PerformancePage() {
                       );
                     })}
                   </div>
+
+                  <ViewersSection
+                    date={selectedDate}
+                    channel={channel}
+                    isHost={session?.role === 'host'}
+                    openable={openableDates}
+                    onPick={setSelectedDate}
+                  />
 
                   {/* Margin Analyzer — admin / manager / host only.
                       Failed/cancelled rows have no profit recorded, so they'd
