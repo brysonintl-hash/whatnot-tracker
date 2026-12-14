@@ -4,7 +4,7 @@ import { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Sidebar from '@/components/Sidebar';
 import type { Role } from '@/lib/types';
-import { MARGIN_GATE_PCT } from '@/lib/payTiers';
+import { MARGIN_GATE_PCT, LONG_STREAM_RULE, longStreamMultiplier } from '@/lib/payTiers';
 
 type Session = { username: string; role: Role; name: string };
 type ScheduleHost = { name: string; tierRate: number; profitPerHour: number | null; marginPct?: number | null };
@@ -64,19 +64,47 @@ function fmtMoney(n: number): string {
 
 type CalcResult = {
   shiftHours: number; lsHours: number; nonLsHours: number;
+  /** Stream pay includes the long-stream multiplier; longBonus is the part it added. */
   nonStreamPay: number; streamPay: number; total: number;
+  /** The host's stream hours across every row that date, which sets the multiplier. */
+  dayStreamHours: number; multiplier: number; longBonus: number;
 };
 
-function calcRow(row: Row): CalcResult {
+function streamHoursOf(row: Row): number {
+  return Math.min(parseLsHours(row.lsInput), parseShiftHours(row.timeIn, row.timeOut));
+}
+
+function calcRow(row: Row, dayStreamHours: number): CalcResult {
   const shiftHours = parseShiftHours(row.timeIn, row.timeOut);
-  const lsHours = Math.min(parseLsHours(row.lsInput), shiftHours);
+  const lsHours = streamHoursOf(row);
   const nonLsHours = Math.max(shiftHours - lsHours, 0);
   const parsedBase = parseFloat(row.baseRate);
   const baseRateNum = !isNaN(parsedBase) && parsedBase > 0 ? parsedBase : 0;
   const nonStreamPay = nonLsHours * baseRateNum;
-  const streamPay = lsHours * (row.tierRate || 0);
+  const multiplier = longStreamMultiplier(dayStreamHours);
+  const plainStreamPay = lsHours * (row.tierRate || 0);
+  const streamPay = plainStreamPay * multiplier;
   const total = nonStreamPay + streamPay + (row.tip || 0);
-  return { shiftHours, lsHours, nonLsHours, nonStreamPay, streamPay, total };
+  return {
+    shiftHours, lsHours, nonLsHours, nonStreamPay, streamPay, total,
+    dayStreamHours, multiplier, longBonus: streamPay - plainStreamPay,
+  };
+}
+
+/** Same host, same date: one day, so two shows' stream hours add up toward the long-stream bonus. */
+const dayKey = (row: Row) => row.hostName ? `${row.date}|${row.hostName}` : row.id;
+
+function calcRows(rows: Row[]): { row: Row; calc: CalcResult }[] {
+  const dayHours = new Map<string, number>();
+  for (const r of rows) dayHours.set(dayKey(r), (dayHours.get(dayKey(r)) ?? 0) + streamHoursOf(r));
+  return rows.map(row => ({ row, calc: calcRow(row, dayHours.get(dayKey(row)) ?? 0) }));
+}
+
+/** "1.25x long stream", plus the day's total when other rows helped reach it. */
+function longStreamNote(calc: CalcResult): string {
+  if (calc.multiplier === 1) return '';
+  const fromOtherRows = calc.dayStreamHours - calc.lsHours > 0.001;
+  return `${calc.multiplier}x long stream${fromOtherRows ? ` (${fmtHrs(calc.dayStreamHours)} live that day)` : ''}`;
 }
 
 // ── custom date picker (MM / DD / YYYY) ────────────────────────────────────
@@ -181,6 +209,7 @@ function buildPayslipHtml(
     const totalStream  = items.reduce((s, i) => s + i.calc.lsHours, 0);
     const totalBase    = items.reduce((s, i) => s + i.calc.nonStreamPay, 0);
     const totalStream$ = items.reduce((s, i) => s + i.calc.streamPay, 0);
+    const totalLong$   = items.reduce((s, i) => s + i.calc.longBonus, 0);
     const firstDate    = items[0]?.row.date ?? '';
     const lastDate     = items[items.length - 1]?.row.date ?? '';
     const period       = firstDate === lastDate ? fmtDateLong(firstDate) : `${fmtDateMed(firstDate)} – ${fmtDateLong(lastDate)}`;
@@ -192,7 +221,7 @@ function buildPayslipHtml(
         <td>${fmtTime12(row.timeIn)} – ${fmtTime12(row.timeOut)}</td>
         <td class="num">${fmtH(calc.shiftHours)}</td>
         <td class="num">${calc.nonLsHours > 0 && row.baseRate ? `${fmtH(calc.nonLsHours)} × $${parseFloat(row.baseRate)}` : calc.nonLsHours > 0 ? fmtH(calc.nonLsHours) : '—'}</td>
-        <td class="num">${calc.lsHours > 0 ? `${fmtH(calc.lsHours)} × $${row.tierRate}` : '—'}</td>
+        <td class="num">${calc.lsHours > 0 ? `${fmtH(calc.lsHours)} × $${row.tierRate}${calc.multiplier > 1 ? ` × ${calc.multiplier}` : ''}` : '—'}</td>
         <td class="num">${row.tip > 0 ? '$' + fmt(row.tip) : '—'}</td>
         <td class="num bold">${'$' + fmt(calc.total)}</td>
       </tr>`).join('');
@@ -247,8 +276,12 @@ function buildPayslipHtml(
         </div>
         <div class="sum-row">
           <span>Livestream Bonus &nbsp;<small>(stream hours × tier rate)</small></span>
-          <span>$${fmt(totalStream$)}</span>
+          <span>$${fmt(totalStream$ - totalLong$)}</span>
         </div>
+        ${totalLong$ > 0 ? `<div class="sum-row">
+          <span>Long-Stream Bonus &nbsp;<small>(${LONG_STREAM_RULE} live in a day)</small></span>
+          <span>$${fmt(totalLong$)}</span>
+        </div>` : ''}
         <div class="sum-row">
           <span>Tips</span>
           <span>$${fmt(totalTips)}</span>
@@ -426,7 +459,7 @@ export default function CalculatorPage() {
   function resetAll() { setRows([newRow()]); setResults(null); }
 
   function calculate() {
-    const computed = rows.filter(r => r.timeIn && r.timeOut).map(r => ({ row: r, calc: calcRow(r) }));
+    const computed = calcRows(rows.filter(r => r.timeIn && r.timeOut));
     setResults(computed);
     setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
   }
@@ -434,7 +467,8 @@ export default function CalculatorPage() {
   function copyText() {
     if (!results) return;
     const lines = results.map(({ row, calc }) => {
-      const stream = calc.lsHours > 0 ? `streamed ${calc.lsHours}h` : 'no stream';
+      const long = longStreamNote(calc);
+      const stream = calc.lsHours > 0 ? `streamed ${fmtHrs(calc.lsHours)}${long ? ` · ${long}` : ''}` : 'no stream';
       const tip = row.tip > 0 ? ` (${fmtMoney(row.tip)} tip)` : '';
       return `${fmtDateShort(row.date)}: ${row.hostName}: ${fmtTime12(row.timeIn)}-${fmtTime12(row.timeOut)}: ${stream}${tip} → ${fmtMoney(calc.total)}`;
     });
@@ -496,6 +530,9 @@ export default function CalculatorPage() {
               <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-700">
                 <h2 className="text-base font-black text-slate-900 dark:text-white">Enter Shifts</h2>
                 <p className="text-xs text-slate-400 mt-0.5">Select a date — hosts who performed that day load automatically with their tier rate from performance data.</p>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">Long-stream bonus:</span> stream pay × {LONG_STREAM_RULE} live in a day. A host&apos;s rows on the same date add up.
+                </p>
               </div>
 
               <div className="overflow-x-auto">
@@ -677,6 +714,11 @@ export default function CalculatorPage() {
                         <span className="text-sm whitespace-nowrap">
                           <span className="font-semibold text-amber-600 dark:text-amber-400">streamed {fmtHrs(calc.lsHours)}</span>
                           <span className="text-slate-400 text-xs ml-1">@ ${row.tierRate}/hr</span>
+                          {calc.multiplier > 1 && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                              {longStreamNote(calc)}
+                            </span>
+                          )}
                         </span>
                       ) : <span className="text-sm text-slate-400">no stream</span>}
                       {row.tip > 0 && <><span className="text-slate-300 dark:text-slate-600 text-xs mx-1">·</span><span className="text-sm text-slate-500">{fmtMoney(row.tip)} tip</span></>}
@@ -719,7 +761,7 @@ export default function CalculatorPage() {
                             </td>
                             <td className="py-2 pr-4 text-right text-slate-700 dark:text-slate-300 font-semibold">{fmtMoney(calc.nonStreamPay)}</td>
                             <td className="py-2 pr-4 text-right text-amber-600 dark:text-amber-400 whitespace-nowrap">
-                              {calc.lsHours > 0 ? `${fmtHrs(calc.lsHours)} × $${row.tierRate}` : '—'}
+                              {calc.lsHours > 0 ? `${fmtHrs(calc.lsHours)} × $${row.tierRate}${calc.multiplier > 1 ? ` × ${calc.multiplier}` : ''}` : '—'}
                             </td>
                             <td className="py-2 pr-4 text-right text-amber-700 dark:text-amber-300 font-semibold">{calc.lsHours > 0 ? fmtMoney(calc.streamPay) : '—'}</td>
                             <td className="py-2 pr-4 text-right text-slate-500">{row.tip > 0 ? fmtMoney(row.tip) : '—'}</td>

@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import Sidebar from '@/components/Sidebar';
 import { useTheme } from '@/lib/useTheme';
 import type { Role } from '@/lib/types';
-import { PAY_TIERS, getPayTier, resolvePayTier, MARGIN_GATE_PCT, MARGIN_GATE_FROM_PROFIT } from '@/lib/payTiers';
+import { PAY_TIERS, getPayTier, resolvePayTier, MARGIN_GATE_PCT, MARGIN_GATE_FROM_PROFIT, LONG_STREAM_RULE, longStreamMultiplier } from '@/lib/payTiers';
 import { isVoided, CHANNELS, channelLabel, channelOf, type Channel } from '@/lib/sampleData';
 import { BUSINESS_TZ, parseTimestamp, parseDurationStr, MAX_GAP_MS } from '@/lib/hostDay';
 import { buildTrendSeries, TREND_WINDOWS, type TrendPoint, type TrendOrder, type TrendMetric } from '@/lib/trends';
@@ -1517,6 +1517,23 @@ export default function PerformancePage() {
   const hostStats = useMemo(() => computeHostStats(dayOrders), [dayOrders]);
 
   /**
+   * Each host's live hours across every show that date, on both channels —
+   * the long-stream bonus counts the whole day. Each channel is timed on its
+   * own so the gap between a Stack show and a Swipe show isn't counted as air.
+   */
+  const dayLiveHours = useMemo(() => {
+    const out: Record<string, number> = {};
+    if (!selectedDate) return out;
+    const tab = isoToTab(selectedDate);
+    for (const c of CHANNELS) {
+      for (const hs of computeHostStats(orders.filter(o => o.tab === tab && channelOf(o) === c.id))) {
+        out[hs.host] = (out[hs.host] ?? 0) + hs.durationHours;
+      }
+    }
+    return out;
+  }, [orders, selectedDate]);
+
+  /**
    * Each host's average across their recent shows, for the "vs your average"
    * deltas.
    *
@@ -1806,6 +1823,12 @@ export default function PerformancePage() {
                             Non-streaming hours are paid at the base rate, set on the Pay Calculator.
                           </p>
                         </div>
+                        <div className="mt-2 rounded-xl bg-white/10 px-4 py-3">
+                          <p className="text-white font-black text-xs mb-1">Long-stream bonus</p>
+                          <p className="text-white/60 text-[11px] leading-relaxed">
+                            Stream pay × {LONG_STREAM_RULE} live in a day. Breaks and separate shows that day count toward it.
+                          </p>
+                        </div>
                         <p className="text-white/40 text-[10px] text-center mt-4">Tap anywhere outside to close</p>
                       </div>
                     </div>
@@ -1822,7 +1845,9 @@ export default function PerformancePage() {
                       const itemsRanPerHour = hs.durationHours > 0 ? hs.itemsRan / hs.durationHours : null;
                       const tierInfo      = resolvePayTier(profitPerHour, hs.overallMargin);
                       const tier          = tierInfo.tier;
-                      const estimatedPay  = tier && hs.durationHours > 0 ? tier.pay * hs.durationHours : null;
+                      const dayHours      = dayLiveHours[hs.host] ?? hs.durationHours;
+                      const longX         = longStreamMultiplier(dayHours);
+                      const estimatedPay  = tier && hs.durationHours > 0 ? tier.pay * hs.durationHours * longX : null;
                       const parsedBase    = parseFloat(basePayRate);
                       const basePay       = !tier && hs.durationHours > 0 && !isNaN(parsedBase) && parsedBase > 0 ? parsedBase * hs.durationHours : null;
                       const timeRange     = fmtTimeRange(hs.startTs, hs.endTs);
@@ -1919,8 +1944,13 @@ export default function PerformancePage() {
                                     <div>
                                       <p className={`text-xs font-black ${tier.text}`}>Estimated Pay This Show · Tier {tier.num}</p>
                                       <p className="text-[10px] text-slate-400 mt-0.5">
-                                        ${tier.pay}/hr × {fmtDuration(hs.durationHours)} = <strong>${fmtMoney(estimatedPay!)}</strong>
+                                        ${tier.pay}/hr × {fmtDuration(hs.durationHours)}{longX > 1 && <> × {longX}</>} = <strong>${fmtMoney(estimatedPay!)}</strong>
                                       </p>
+                                      {longX > 1 && (
+                                        <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold mt-0.5">
+                                          {longX}x long-stream bonus — live {fmtDuration(dayHours)} this day
+                                        </p>
+                                      )}
                                       {tierInfo.tieredDown && tierInfo.earned && (
                                         <p className="text-[10px] text-amber-600 dark:text-amber-400 font-bold mt-0.5">
                                           Tiered down from {tierInfo.earned.payLabel} — margin {hs.overallMargin.toFixed(1)}% is under {MARGIN_GATE_PCT}%

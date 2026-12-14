@@ -132,3 +132,23 @@ export function getPayTier(profitPerHour: number | null, marginPct: number | nul
 export function getPayRate(profitPerHour: number | null, marginPct: number | null): number {
   return resolvePayTier(profitPerHour, marginPct).tier?.pay ?? PAY_TIERS[PAY_TIERS.length - 1].pay;
 }
+
+// ─── Long-stream bonus ─────────────────────────────────────────────────────
+//
+// A host live 8+ hours in a day gets 1.25x on ALL of that day's stream pay,
+// 12+ hours 1.5x. Breaks and separate shows that day (either channel) add up.
+// Only stream pay is multiplied — base pay for non-stream hours is not.
+
+/** Highest first — the first one the day's live hours reach applies. */
+export const LONG_STREAM_BONUSES = [
+  { minHours: 12, multiplier: 1.5 },
+  { minHours: 8, multiplier: 1.25 },
+];
+
+export function longStreamMultiplier(dayStreamHours: number): number {
+  return LONG_STREAM_BONUSES.find(b => dayStreamHours >= b.minHours)?.multiplier ?? 1;
+}
+
+/** "1.25x at 8+ hrs · 1.5x at 12+ hrs" — of live time in one day. */
+export const LONG_STREAM_RULE = [...LONG_STREAM_BONUSES].reverse()
+  .map(b => `${b.multiplier}x at ${b.minHours}+ hrs`).join(' · ');
